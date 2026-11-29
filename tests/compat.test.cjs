@@ -43,6 +43,8 @@ async function clickPanel({ text = "", html = "", detector, media = [], inlineEr
   };
   context.setTimeout = (callback) => { callback(); return 1; };
   context.chrome = { runtime: { sendMessage: async (message) => {
+    if (message.action === "getState") return { ok: true, spoofEnabled: false };
+    if (message.action === "setSpoof") return { ok: true, spoofEnabled: Boolean(message.enabled) };
     messages.push(message);
     if (backgroundError) return { ok: false, error: backgroundError };
     if (message.action === "resolveQrUrl") return { ok: true, url: verificationUrl };

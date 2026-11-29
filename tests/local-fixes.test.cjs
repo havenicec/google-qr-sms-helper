@@ -48,6 +48,8 @@ async function clickPanel({ text = "", html = "", fetch } = {}) {
   context.chrome = {
     runtime: {
       sendMessage: async (message) => {
+        if (message.action === "getState") return { ok: true, spoofEnabled: false };
+        if (message.action === "setSpoof") return { ok: true, spoofEnabled: Boolean(message.enabled) };
         messages.push(message);
         if (message.action === "resolveQrUrl") return { ok: true, url: verificationUrl };
         return { ok: true, ydResp: "[3,null,4]" };
@@ -125,10 +127,108 @@ test("both failures are reported in one message", async () => {
   context.location = { hostname: "accounts.google.com", pathname: "/challenge/iap/qrcode", search: "", href: "https://accounts.google.com/challenge/iap/qrcode", replace() {} };
   // 这里用真实定时器：否则 fetchText 的 20 秒超时会立刻触发，错误信息变成「请求超时」
   context.setTimeout = setTimeout;
-  context.chrome = { runtime: { sendMessage: async () => ({ ok: false, error: "blocked by CORS policy" }) } };
+  context.chrome = {
+    runtime: {
+      sendMessage: async (message) => {
+        if (message.action === "getState") return { ok: true, spoofEnabled: false };
+        if (message.action === "setSpoof") return { ok: true, spoofEnabled: Boolean(message.enabled) };
+        return { ok: false, error: "blocked by CORS policy" };
+      },
+    },
+  };
   vm.runInContext(source("content.js"), context);
   await created.find((element) => element.tagName === "BUTTON").onclick();
   const status = created[2].textContent;
   assert.match(status, /页内 .*Failed to fetch/);
   assert.match(status, /后台 blocked by CORS policy/);
+});
+
+function createBackgroundHarness(initialStored = undefined, fetchImpl = async () => ({ ok: true, status: 200, url: verificationUrl, text: async () => "[3,null,4]" })) {
+  const storage = {};
+  if (initialStored !== undefined) storage.spoofEnabled = initialStored;
+  let activeRules = [];
+  let listener;
+  const context = coreContext(fetchImpl);
+  context.importScripts = () => {};
+  context.console = console;
+  context.chrome = {
+    storage: {
+      local: {
+        get: async (key) => ({ [key]: storage[key] }),
+        set: async (obj) => { Object.assign(storage, obj); },
+      },
+    },
+    declarativeNetRequest: {
+      updateDynamicRules: async ({ removeRuleIds = [], addRules = [] }) => {
+        activeRules = activeRules.filter((r) => !removeRuleIds.includes(r.id)).concat(addRules);
+      },
+    },
+    runtime: {
+      onInstalled: { addListener() {} },
+      onStartup: { addListener() {} },
+      onMessage: { addListener(fn) { listener = fn; } },
+    },
+  };
+  vm.runInContext(source("background.js"), context);
+  return {
+    storage,
+    getActiveRules: () => activeRules,
+    sendMessage: (msg) => new Promise((resolve) => listener(msg, {}, resolve)),
+  };
+}
+
+test("default startup registers 0 DNR rules", async () => {
+  const bg = createBackgroundHarness();
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(bg.getActiveRules().length, 0);
+  const state = await bg.sendMessage({ action: "getState" });
+  assert.equal(state.ok, true);
+  assert.equal(state.spoofEnabled, false);
+});
+
+test("setSpoof(true) registers both rules and removes all 11 Sec-CH-UA-* headers", async () => {
+  const bg = createBackgroundHarness();
+  const res = await bg.sendMessage({ action: "setSpoof", enabled: true });
+  assert.equal(res.ok, true);
+  assert.equal(res.spoofEnabled, true);
+  const rules = bg.getActiveRules();
+  assert.equal(rules.length, 2);
+  const expectedRemoved = [
+    "Sec-CH-UA",
+    "Sec-CH-UA-Mobile",
+    "Sec-CH-UA-Platform",
+    "Sec-CH-UA-Platform-Version",
+    "Sec-CH-UA-Model",
+    "Sec-CH-UA-Full-Version",
+    "Sec-CH-UA-Full-Version-List",
+    "Sec-CH-UA-Arch",
+    "Sec-CH-UA-Bitness",
+    "Sec-CH-UA-WoW64",
+    "Sec-CH-UA-Form-Factors",
+  ];
+  for (const rule of rules) {
+    const removed = rule.action.requestHeaders.filter((h) => h.operation === "remove").map((h) => h.header);
+    for (const h of expectedRemoved) {
+      assert.ok(removed.includes(h), `rule ${rule.id} missing removal for ${h}`);
+    }
+  }
+});
+
+test("setSpoof(false) removes rules [1, 2]", async () => {
+  const bg = createBackgroundHarness(true);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(bg.getActiveRules().length, 2);
+  const res = await bg.sendMessage({ action: "setSpoof", enabled: false });
+  assert.equal(res.ok, true);
+  assert.equal(res.spoofEnabled, false);
+  assert.equal(bg.getActiveRules().length, 0);
+});
+
+test("failed downgrade rolls back spoof to false", async () => {
+  const bg = createBackgroundHarness(false, async () => ({ ok: false, status: 500, url: verificationUrl, text: async () => "err" }));
+  const res = await bg.sendMessage({ action: "downgradeQr", qrUrl: verificationUrl });
+  assert.equal(res.ok, false);
+  assert.equal(bg.getActiveRules().length, 0);
+  const state = await bg.sendMessage({ action: "getState" });
+  assert.equal(state.spoofEnabled, false);
 });

@@ -11,7 +11,7 @@
 
   const title = document.createElement("div");
   title.style.cssText = "font-weight:600;font-size:14px;display:flex;justify-content:space-between;align-items:center;";
-  title.textContent = "⚡ Google 验证降级助手 v1.2 · Mac 修复版";
+  title.textContent = "⚡ Google 验证降级助手 v1.2 · 增强修复版";
   panel.appendChild(title);
 
   const statusEl = document.createElement("div");
@@ -21,6 +21,16 @@
   const btn = document.createElement("button");
   btn.style.cssText = "background:#fff;color:#1a73e8;border:none;padding:8px 12px;border-radius:6px;font-weight:600;cursor:pointer;font-size:13px;";
   panel.appendChild(btn);
+
+  const restoreBtn = document.createElement("button");
+  restoreBtn.style.cssText = "background:transparent;color:#e8f0fe;border:1px solid rgba(255,255,255,0.5);padding:6px 10px;border-radius:6px;cursor:pointer;font-size:12px;display:none;";
+  restoreBtn.textContent = "恢复桌面环境";
+  restoreBtn.onclick = async () => {
+    await sendToBackground({ action: "setSpoof", enabled: false });
+    restoreBtn.style.display = "none";
+    statusEl.textContent = "✅ 已恢复原生桌面环境，请刷新页面后重试";
+  };
+  panel.appendChild(restoreBtn);
 
   document.body.appendChild(panel);
 
@@ -48,6 +58,14 @@
     statusEl.textContent = "已检测到二维码验证页，点击下方按钮一键注入 [3,null,4] 并跳入选择页";
     btn.textContent = "⚡ 一键降级到短信选择框";
     btn.onclick = runDowngrade;
+  }
+
+  if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.sendMessage) {
+    chrome.runtime.sendMessage({ action: "getState" }).then((state) => {
+      if (state && state.spoofEnabled) {
+        restoreBtn.style.display = "block";
+      }
+    }).catch(() => {});
   }
 
   async function extractQrUrlFromPage() {
@@ -138,6 +156,11 @@
       btn.textContent = "正在识别二维码...";
       let qrUrl = await extractQrUrlFromPage();
 
+      if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.sendMessage) {
+        await sendToBackground({ action: "setSpoof", enabled: true });
+        restoreBtn.style.display = "block";
+      }
+
       if (!qrUrl.startsWith("https://accounts.google.com/")) {
         qrUrl = await resolveShortLink(qrUrl);
       }
@@ -166,6 +189,8 @@
         throw new Error((res && res.error) || "没有任何返回");
       }
       if (!res.ydResp.includes("[3,null,4]")) {
+        await sendToBackground({ action: "setSpoof", enabled: false }).catch(() => {});
+        restoreBtn.style.display = "none";
         statusEl.textContent = "⚠️ 服务端没给降级状态，返回: " + String(res.ydResp).slice(0, 120);
         btn.disabled = false;
         btn.textContent = "重试一键降级";
@@ -188,6 +213,10 @@
       await new Promise(r => setTimeout(r, 600));
       location.replace(targetUrl);
     } catch (e) {
+      if (typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.sendMessage) {
+        await sendToBackground({ action: "setSpoof", enabled: false }).catch(() => {});
+        restoreBtn.style.display = "none";
+      }
       statusEl.textContent = "❌ " + ((e && e.message) || String(e));
       btn.disabled = false;
       btn.textContent = "重试一键降级";
