@@ -2,7 +2,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Manifest-V3-1a73e8?style=flat-square&logo=googlechrome&logoColor=white" alt="Manifest V3" />
-  <img src="https://img.shields.io/badge/Version-1.1.0-34a853?style=flat-square" alt="Version 1.1.0" />
+  <img src="https://img.shields.io/badge/Version-1.2.0-34a853?style=flat-square" alt="Version 1.2.0" />
   <img src="https://img.shields.io/badge/License-MIT-fbbc04?style=flat-square" alt="MIT License" />
   <img src="https://img.shields.io/badge/Platform-Chrome%20%7C%20Edge%20%7C%20Brave-ea4335?style=flat-square" alt="Platform" />
 </p>
@@ -17,7 +17,7 @@
 ## 📦 一、安装教程 (Installation)
 
 ### 方式 1：直接下载 Release 压缩包（推荐新手）
-1. 前往本仓库的 **[Releases 页面](https://github.com/havenicec/google-qr-sms-helper/releases/latest)**，下载最新的 `google-qr-sms-helper-v1.1.0.zip` 并解压到本地文件夹。
+1. 前往本仓库的 **[Releases 页面](https://github.com/havenicec/google-qr-sms-helper/releases/latest)**，下载最新的 `google-qr-sms-helper-v1.2.0.zip` 并解压到本地文件夹。
 2. 打开 Chrome / Edge / Brave 浏览器，在地址栏输入 `chrome://extensions/` 并回车。
 3. 打开页面右上角的 **「开发者模式 (Developer mode)」** 开关。
 4. 点击左上角的 **「加载已解压的扩展程序 (Load unpacked)」**，选中刚才解压出来的文件夹即可完成安装。
@@ -110,11 +110,31 @@ google-qr-sms-helper/
 ├── assets/
 │   └── cloud-shell-verify.png  # Cloud Shell Verify 入口示意图
 ├── manifest.json               # Chrome Extension Manifest V3 配置文件
-├── background.js               # DNR 全路径 iPad Mini 请求头伪装 + [3,null,4] RPC 注入
+├── core.js                     # 纯函数层：参数解析 / URL 构造 / [3,null,4] 校验 / 重试
+├── background.js               # DNR 请求头伪装 + RPC 注入（带重试与真实状态校验）
 ├── content.js                  # 悬浮控制面板 + BarcodeDetector 二维码识别 + URL 清洗跳转
 ├── ua_spoof.js                 # Main-world navigator 属性对齐
+├── test/                       # Node 原生测试（21 用例，离线跑通）
 ├── LICENSE                     # MIT 开源协议
 └── README.md                   # 项目说明与图文教程
+```
+
+---
+
+## 🆕 v1.2.0 变更说明 (Changelog)
+
+- **真状态校验**：不再仅凭 HTTP 200 判定成功，`YDtwf` 回包必须命中 `[3,null,4]` 才算锁定。
+- **自动重试**：解析失败 / 非 fallback 回包 / HTTP 5xx 走指数退避 + 抖动（默认 3 次），解析类硬错误不空转。
+- **抽出 `core.js`**：参数提取、`g.co` 短链展开、URL 构造、状态校验全部纯函数化，Node 离线可测。
+- **短链展开加固**：`g.co/verify/*` 页面先解码 `\u003d` / `\u0026` / HTML 实体再提取 `devicephoneverification/begin`。
+- **continue 清洗加固**：只接受 `accounts.google.com/uplevelingstep/` 前缀，其余一律回落到 `/challenge/iap`，防止被弹回二维码。
+- **UI 反馈诚实化**：面板显示实际尝试次数与服务端原始回包片段，失败不谎报成功。
+- **清单**：新增 `minimum_chrome_version: 88`，`content_scripts` 先注入 `core.js`。
+
+### 测试
+
+```bash
+node --test test/        # 21 passed / 0 failed
 ```
 
 ---
