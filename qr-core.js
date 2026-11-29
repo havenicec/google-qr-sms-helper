@@ -9,10 +9,20 @@
   const ACCOUNTS = "https://accounts.google.com/";
 
   function decodeUrlText(text) {
-    return String(text || "")
-      .replace(/\\u([0-9a-f]{4})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
-      .replace(/\\\//g, "/")
-      .replace(/&amp;|&#(?:0*38|x0*26);/gi, "&");
+    // Google 把验证链接塞在 JS 字符串里时，引号/& 常被转义成 &amp; / &quot; / \u0026 等；
+    // 必须把引号也解出来，否则 "...&quot;,true]" 这种尾巴会被当成 URL 的一部分。
+    let out = String(text || "");
+    for (let i = 0; i < 2; i++) {
+      out = out
+        .replace(/\\u([0-9a-f]{4})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+        .replace(/\\\//g, "/")
+        .replace(/&amp;|&#0*38;|&#x0*26;/gi, "&")
+        .replace(/&quot;|&#0*34;|&#x0*22;/gi, '"')
+        .replace(/&apos;|&#0*39;|&#x0*27;/gi, "'")
+        .replace(/&lt;|&#0*60;|&#x0*3c;/gi, "<")
+        .replace(/&gt;|&#0*62;|&#x0*3e;/gi, ">");
+    }
+    return out;
   }
 
   function normalizeQrUrl(value) {
@@ -58,6 +68,32 @@
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  // g.co/verify/<code> 就是 accounts.google.com/shorturl?ns=1&sc=<code> 的短链；
+  // 这个映射是 Google 自己 302 出来的。换成同源地址后，页面里的 content script 也能直接展开，
+  // 不再依赖 service worker 的跨域 fetch（某些环境下会被 CORS 拦成 "Failed to fetch"）。
+  function shortUrlToAccounts(url) {
+    const normalized = normalizeQrUrl(url);
+    if (!normalized) return null;
+    const parsed = new URL(normalized);
+    if (parsed.hostname !== "g.co") return null;
+    const code = parsed.pathname.match(/^\/verify\/([A-Za-z0-9_-]+)\/?$/);
+    if (!code) return null;
+    return ACCOUNTS + "shorturl?ns=1&sc=" + encodeURIComponent(code[1]) +
+      (parsed.search ? "&" + parsed.search.slice(1) : "");
+  }
+
+  // 同源展开短链：只在 accounts.google.com 页面里的 content script 中可用
+  async function expandShortLink(url) {
+    const sameOrigin = shortUrlToAccounts(url);
+    if (!sameOrigin) throw new Error("不是 g.co/verify 短链，无法同源展开");
+    const { text, url: finalUrl } = await fetchText(sameOrigin, { credentials: "include" }, "展开 g.co 短链");
+    const redirectTarget = normalizeQrUrl(finalUrl);
+    if (redirectTarget) return redirectTarget;
+    const pageLink = findQrUrl(text);
+    if (pageLink) return pageLink;
+    throw new Error("短链页面里没有 Google 验证地址（页面长度 " + text.length + "）");
   }
 
   // 从验证页 HTML 里抠出 batchexecute 需要的三个参数；缺失时把缺了哪些一并报出来
@@ -150,5 +186,5 @@
     return { ok: true, rid: uuid[0], ydResp };
   }
 
-  root.QRCore = { extractTokens, downgrade, normalizeQrUrl, findQrUrl, fetchText };
+  root.QRCore = { extractTokens, downgrade, normalizeQrUrl, findQrUrl, fetchText, shortUrlToAccounts, expandShortLink };
 })(typeof self !== "undefined" ? self : globalThis);

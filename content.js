@@ -105,21 +105,41 @@
     }
   }
 
+  // 展开 g.co/verify/<code>：页内同源优先（不经过 service worker，绕开 CORS / MV3 生命周期问题），
+  // 失败再用后台的跨域 fetch 兜底（后台能跟随真正的 g.co 重定向，映射变了也能用）。
+  async function resolveShortLink(shortUrl) {
+    let inlineError = "";
+    if (QRCore.shortUrlToAccounts(shortUrl)) {
+      try {
+        statusEl.textContent = "… 展开 g.co 短链（页内）";
+        return await QRCore.expandShortLink(shortUrl);
+      } catch (e) {
+        inlineError = (e && e.message) || String(e);
+      }
+    }
+
+    statusEl.textContent = "… 展开 g.co 短链（后台）";
+    const resolved = await sendToBackground({ action: "resolveQrUrl", url: shortUrl });
+    if (!resolved || !resolved.ok) {
+      throw new Error("展开 g.co 短链失败：" +
+        (inlineError ? "页内 " + inlineError + "；" : "") +
+        "后台 " + ((resolved && resolved.error) || "没有返回"));
+    }
+    const url = QRCore.normalizeQrUrl(resolved.url);
+    if (!url || !url.startsWith("https://accounts.google.com/")) {
+      throw new Error("短链没有跳转到 Google 验证页（后台返回 " + String(resolved.url || "").slice(0, 80) + "）");
+    }
+    return url;
+  }
+
   async function runDowngrade() {
     try {
       btn.disabled = true;
       btn.textContent = "正在识别二维码...";
       let qrUrl = await extractQrUrlFromPage();
 
-      // g.co 短链是跨域的，只能由后台展开；展开后就是 accounts.google.com 同源地址
       if (!qrUrl.startsWith("https://accounts.google.com/")) {
-        statusEl.textContent = "… 展开 g.co 短链";
-        const resolved = await sendToBackground({ action: "resolveQrUrl", url: qrUrl });
-        if (!resolved || !resolved.ok) throw new Error((resolved && resolved.error) || "展开短链没有返回");
-        qrUrl = QRCore.normalizeQrUrl(resolved.url);
-        if (!qrUrl || !qrUrl.startsWith("https://accounts.google.com/")) {
-          throw new Error("短链没有跳转到 Google 验证页面");
-        }
+        qrUrl = await resolveShortLink(qrUrl);
       }
 
       statusEl.textContent = "已提取二维码，正在注入 [3,null,4]...";
