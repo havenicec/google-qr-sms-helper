@@ -1,5 +1,7 @@
 # Google QR SMS Helper (`google-qr-sms-helper`)
 
+**简体中文** | [English](./README.en.md)
+
 <p align="center">
   <img src="https://img.shields.io/badge/Manifest-V3-1a73e8?style=flat-square&logo=googlechrome&logoColor=white" alt="Manifest V3" />
   <img src="https://img.shields.io/badge/Version-1.1.0-34a853?style=flat-square" alt="Version 1.1.0" />
