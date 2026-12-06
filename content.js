@@ -6,12 +6,18 @@
     return;
   }
 
+  // 页面 URL 上的 TL 是 TL 最可靠的来源（v1.2.0 新增）
+  function tlFromPageUrl() {
+    const m = location.search.match(/[?&]TL=([^&]+)/);
+    return m ? decodeURIComponent(m[1]) : "";
+  }
+
   const panel = document.createElement("div");
-  panel.style.cssText = "position:fixed;bottom:20px;right:20px;z-index:999999;background:#1a73e8;color:#fff;padding:12px 16px;border-radius:10px;box-shadow:0 4px 16px rgba(0,0,0,0.25);font-family:system-ui,sans-serif;font-size:13px;display:flex;flex-direction:column;gap:8px;min-width:240px;max-width:320px;";
-  
+  panel.style.cssText = "position:fixed;bottom:20px;right:20px;z-index:999999;background:#1a73e8;color:#fff;padding:12px 16px;border-radius:10px;box-shadow:0 4px 16px rgba(0,0,0,0.25);font-family:system-ui,sans-serif;font-size:13px;display:flex;flex-direction:column;gap:8px;min-width:260px;max-width:340px;";
+
   const title = document.createElement("div");
   title.style.cssText = "font-weight:600;font-size:14px;display:flex;justify-content:space-between;align-items:center;";
-  title.textContent = "⚡ Google 验证降级助手 v1.1";
+  title.textContent = "⚡ Google 验证降级助手 v1.2.0";
   panel.appendChild(title);
 
   const statusEl = document.createElement("div");
@@ -22,7 +28,19 @@
   btn.style.cssText = "background:#fff;color:#1a73e8;border:none;padding:8px 12px;border-radius:6px;font-weight:600;cursor:pointer;font-size:13px;";
   panel.appendChild(btn);
 
+  const manualBtn = document.createElement("button");
+  manualBtn.style.cssText = "background:rgba(255,255,255,0.18);color:#fff;border:none;padding:6px 10px;border-radius:6px;cursor:pointer;font-size:12px;display:none;";
+  manualBtn.textContent = "手动拼接并跳转（跳过 RPC）";
+  panel.appendChild(manualBtn);
+
+  const copyBtn = document.createElement("button");
+  copyBtn.style.cssText = "background:rgba(255,255,255,0.18);color:#fff;border:none;padding:6px 10px;border-radius:6px;cursor:pointer;font-size:12px;display:none;";
+  copyBtn.textContent = "复制错误详情";
+  panel.appendChild(copyBtn);
+
   document.body.appendChild(panel);
+
+  let lastError = "";
 
   if (isCloudConsole) {
     statusEl.textContent = "第一步：点击右上角终端图标 [>_] 唤出 Verify 弹窗，或点下方按钮自动唤起";
@@ -45,9 +63,38 @@
       }
     };
   } else if (isQrPage) {
-    statusEl.textContent = "已检测到二维码验证页，点击下方按钮一键注入 [3,null,4] 并跳入选择页";
+    const tl = tlFromPageUrl();
+    statusEl.textContent = tl
+      ? `已检测到二维码验证页，TL 已从 URL 读取（${tl.slice(0, 12)}…）`
+      : "已检测到二维码验证页，URL 里没有 TL 参数，将从页面内容提取";
     btn.textContent = "⚡ 一键降级到短信选择框";
     btn.onclick = runDowngrade;
+    // 降级失败时（通常是 Google 换了 RPC 接口），仍可手动拼接跳转一试
+    manualBtn.onclick = () => {
+      const t = buildManualUrl();
+      if (!t) {
+        statusEl.textContent = "⚠️ 当前页面没有 uplevelingstep 的 continue 参数，无法手动拼接";
+        return;
+      }
+      statusEl.textContent = "正在手动跳转到选择页...";
+      location.replace(t);
+    };
+    copyBtn.style.display = "inline-block";
+  }
+
+  // 复刻 v1.1.0 的跳转逻辑，但独立出来，便于在 RPC 失败时手动触发
+  function buildManualUrl() {
+    const params = new URLSearchParams(location.search);
+    let cont = params.get("continue") || "";
+    if (cont && cont.startsWith("https://accounts.google.com/uplevelingstep/")) {
+      cont = cont.replace(/&idv_xdevice=[^&]*/g, "");
+      cont = cont.replace(/([?&])authuser(&|$)/, "$1authuser=0$2");
+      return cont + "&idv_xdevice=1";
+    }
+    // 普通登录入口：去掉 /qrcode，保留并清洗当前参数后追加 &idv_xdevice=1
+    let t = location.href.replace("/challenge/iap/qrcode", "/challenge/iap");
+    t = t.replace(/&idv_xdevice=[^&]*/g, "") + "&idv_xdevice=1";
+    return t;
   }
 
   async function extractQrUrlFromPage() {
@@ -79,47 +126,59 @@
     }
     const html = document.documentElement.innerHTML;
     const m = html.match(/https:\/\/accounts\.google\.com\/devicephoneverification\/begin\?[^"'\s<>]+/);
-    if (m) return m[0].replace(/\\u003d/g, "=").replace(/\\u0026/g, "&");
+    if (m) return m[0].replace(/\\u003d/g, "=").replace(/\\u0026/g, "&").replace(/&quot;.*$/, "");
     throw new Error("未能在当前页面识别到二维码，请确认二维码图片已加载");
   }
 
   async function runDowngrade() {
     try {
       btn.disabled = true;
+      copyBtn.style.display = "none";
+      manualBtn.style.display = "none";
       btn.textContent = "正在识别二维码...";
       const qrUrl = await extractQrUrlFromPage();
       statusEl.textContent = "已提取二维码，正在后台注入 [3,null,4]...";
 
-      const res = await chrome.runtime.sendMessage({ action: "downgradeQr", qrUrl });
+      const res = await chrome.runtime.sendMessage({
+        action: "downgradeQr",
+        qrUrl,
+        tlFromPage: tlFromPageUrl()
+      });
+
       if (!res || !res.ok) {
-        throw new Error(res ? res.error : "后台请求失败");
+        const detail = res ? res.error : "后台无响应（service worker 可能被回收，再点一次即可）";
+        throw new Error(detail);
       }
+
       if (!res.ydResp.includes("[3,null,4]")) {
-        statusEl.textContent = "⚠️ 服务端返回: " + res.ydResp.slice(0, 80);
+        statusEl.textContent = "⚠️ 服务端未返回降级标记" +
+          (res.modErr !== undefined && res.modErr !== null ? `（错误码 ${res.modErr}）` : "") +
+          "，可试「手动拼接并跳转」";
+        lastError = `modErr=${res.modErr}\ninitOk=${res.initOk}\nTL来源=${res.tlFrom}\n\n` + res.ydResp.slice(0, 600);
+        copyBtn.style.display = "inline-block";
+        manualBtn.style.display = "inline-block";
         btn.disabled = false;
         btn.textContent = "重试一键降级";
         return;
       }
 
-      statusEl.textContent = "✅ [3,null,4] 注入成功！正在跳转短信验证页...";
-      const params = new URLSearchParams(location.search);
-      let cont = params.get("continue") || "";
-      let targetUrl = "";
-
-      if (cont && cont.startsWith("https://accounts.google.com/uplevelingstep/")) {
-        cont = cont.replace(/&idv_xdevice=[^&]*/g, "");
-        cont = cont.replace(/([?&])authuser(&|$)/, "$1authuser=0$2");
-        targetUrl = cont + "&idv_xdevice=1";
-      } else {
-        // 普通登录入口：去掉 /qrcode，保留并清洗当前参数后追加 &idv_xdevice=1
-        targetUrl = location.href.replace("/challenge/iap/qrcode", "/challenge/iap");
-        targetUrl = targetUrl.replace(/&idv_xdevice=[^&]*/g, "") + "&idv_xdevice=1";
-      }
-      location.replace(targetUrl);
+      statusEl.textContent = `✅ [3,null,4] 注入成功（TL 来自${res.tlFrom}），正在跳转短信验证页...`;
+      location.replace(buildManualUrl());
     } catch (e) {
       statusEl.textContent = "❌ " + e.message;
+      lastError = e.message + "\n" + (e.stack || "");
+      copyBtn.style.display = "inline-block";
+      manualBtn.style.display = "inline-block";
       btn.disabled = false;
       btn.textContent = "重试一键降级";
     }
   }
+
+  copyBtn.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(lastError || statusEl.textContent);
+      copyBtn.textContent = "已复制";
+      setTimeout(() => { copyBtn.textContent = "复制错误详情"; }, 1500);
+    } catch (_) {}
+  };
 })();
