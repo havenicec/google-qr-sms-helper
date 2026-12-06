@@ -200,20 +200,38 @@ async function handleDowngrade(qrUrl, tlFromPage) {
     return { text, errStatus: errStatus ? Number(errStatus) : null };
   }
 
+  // 服务端错误码语义（实测得出）
+  const ERR_MEANING = {
+    3: "参数格式正确但值无效（PLT/dsh 不匹配或已过期）",
+    9: "PLT 有效但与当前会话上下文不配对（需用同一次二维码流程的 PLT）",
+    13: "payload 为空或首参为 null（缺少必需的 PLT）"
+  };
+
   // 第 3 跳：init RPC。页面声明的 ID 优先，失败也继续（consent 有时不依赖它）
   const initRpcIds = pageRpcId ? [pageRpcId, "MypxBd"] : ["MypxBd"];
   let initOk = false;
   const initErrors = [];
   for (const rid of initRpcIds) {
     try {
-      const res = await callRpc(rid, [tl, dsh, false, null, null, false, null, null, "browser"], "%2Fdevicephoneverification%2Finitiate");
-      if (res.errStatus === null) {
+      // 注意：不同 RPC 的 payload 形状不同。页面声明的 ds:0 RPC（如 O6uebe）
+      // 首参是 PLT 本身；旧版 MypxBd 是 9 元组。两者都试，取错误码最优的。
+      const payloads = rid === "MypxBd"
+        ? [[tl, dsh, false, null, null, false, null, null, "browser"]]
+        : [[tl], [tl, dsh], [tl, dsh, false, null, null, false, null, null, "browser"]];
+      let best = null;
+      for (const p of payloads) {
+        const res = await callRpc(rid, p, "%2Fdevicephoneverification%2Finitiate");
+        if (res.errStatus === null) { best = res; break; }
+        if (!best || res.errStatus < best.errStatus) best = res;
+      }
+      if (best.errStatus === null) {
         initOk = true;
         console.log(`[RPC] init ${rid} 成功`);
         break;
       }
-      initErrors.push(`${rid}=${res.errStatus}`);
-      console.warn(`[RPC] init ${rid} 返回错误码 ${res.errStatus}`);
+      const meaning = ERR_MEANING[best.errStatus] || "未知错误";
+      initErrors.push(`${rid}=${best.errStatus}(${meaning})`);
+      console.warn(`[RPC] init ${rid} 返回错误码 ${best.errStatus}: ${meaning}`);
     } catch (e) {
       initErrors.push(`${rid}=EXC(${e.message})`);
       console.warn(`[RPC] init ${rid} 异常: ${e.message}`);
@@ -234,7 +252,8 @@ async function handleDowngrade(qrUrl, tlFromPage) {
     const consentResp = await hopFetch(`consent#${i + 1}`, consentUrl);
     const consentHtml = await consentResp.text();
     const uuidMatch = consentHtml.match(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/);
-    const ds0 = (consentHtml.match(/AF_initDataCallback\(\{key: 'ds:0', data:\[([^\]]*)\]/) || [])[1];
+    // 真实格式为 data:[3],errorHasStatus（逗号后无空格），空格必须用 \s* 兼容
+    const ds0 = (consentHtml.match(/AF_initDataCallback\(\{\s*key:\s*'ds:0',\s*data:\s*\[([^\]]*)\]/) || [])[1];
     const hasErr = /errorHasStatus:\s*true/.test(consentHtml);
     lastConsent = { variant: i + 1, status: consentResp.status, bytes: consentHtml.length, ds0: ds0 === undefined ? "?" : ds0, hasErr };
     console.log(`[consent#${i + 1}] HTTP ${consentResp.status}, ${consentHtml.length} 字节, ds:0=[${lastConsent.ds0}], errorHasStatus=${hasErr}`);
@@ -247,7 +266,7 @@ async function handleDowngrade(qrUrl, tlFromPage) {
   if (!rid) {
     const hint = initOk
       ? "init RPC 已成功但 consent 仍拒绝，Google 可能调整了 consent 的准入条件"
-      : `init RPC 全部失败（${initErrors.join(", ")}；页面声明的 ID: ${pageRpcId || "无"}），说明 Google 已更换该接口，旧 RPC ID 失效`;
+      : `init RPC 全部失败：${initErrors.join("；")}。页面声明的 ID: ${pageRpcId || "无"}`;
     const err = new Error(
       `consent 未返回 UUID。第${lastConsent.variant}种参数: HTTP ${lastConsent.status}, ` +
       `${lastConsent.bytes} 字节, ds:0=[${lastConsent.ds0}], errorHasStatus=${lastConsent.hasErr}。${hint}`
