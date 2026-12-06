@@ -117,6 +117,20 @@ function extractRpcId(html) {
   return m ? m[1] : "";
 }
 
+// 关键：区分两种 token（实测得出）
+//   plt = devicephoneverification/begin URL 里的 162 字符长 token，O6uebe 首参必须是它
+//   TL  = 页面 URL 上的 64 字符 token，只用于 batchexecute 的 query 参数
+// 混用会导致 O6uebe 返回错误码 3（参数格式正确但值无效）
+function extractPlt(url) {
+  const m = (url || "").match(/[?&]plt=([^&]+)/);
+  return m ? decodeURIComponent(m[1]) : "";
+}
+
+function isPltLike(s) {
+  // plt 明显比 TL 长（162 vs 64）
+  return typeof s === "string" && s.length >= 120;
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.action === "downgradeQr") {
     handleDowngrade(msg.qrUrl, msg.tlFromPage)
@@ -150,6 +164,16 @@ async function handleDowngrade(qrUrl, tlFromPage) {
     }
   }
 
+  // plt 从 begin URL 提取：O6uebe 首参必须是它，用 TL 会得到错误码 3
+  let plt = extractPlt(targetUrl);
+  if (!plt) {
+    // begin URL 里没有 plt（少见），尝试从 initiate 页面内嵌链接里找
+    const pre = await hopFetch("begin/initiate", targetUrl);
+    const preHtml = await pre.text();
+    const emb = preHtml.match(/plt(?:\\x3d|=)([A-Za-z0-9_-]{120,})/);
+    if (emb) plt = emb[1];
+  }
+
   // 第 2 跳：begin -> initiate，取 SNlM0e / Qzxixc / TL
   const initResp = await hopFetch("begin/initiate", targetUrl);
   const html = await initResp.text();
@@ -167,6 +191,11 @@ async function handleDowngrade(qrUrl, tlFromPage) {
     throw new Error("未能提取 TL：请在二维码页重新点击一次（v1.2.0 会从页面 URL 读取 TL）");
   }
   console.log(`[TL] 来源: ${from}`);
+
+  // 页面声明的 ds:0 RPC（如 O6uebe）首参要 plt，不是 tl。
+  // 若 TL 本身就是 plt 形态（长度>=120），说明它可直接充当 plt。
+  const pltForRpc = plt || (isPltLike(tl) ? tl : "");
+  console.log(`[plt] ${pltForRpc ? `len=${pltForRpc.length} 来源=${plt ? "begin URL" : "TL(plt形态)"}` : "未找到 —— O6uebe 将返回错误码 3"}`);
 
   // f.sid / bl 是 batchexecute 的实际必需参数，原版完全没有传
   const fsid = (html.match(/"FdrFJe":"([^"]+)"/) || [])[1] || "";
@@ -213,11 +242,22 @@ async function handleDowngrade(qrUrl, tlFromPage) {
   const initErrors = [];
   for (const rid of initRpcIds) {
     try {
-      // 注意：不同 RPC 的 payload 形状不同。页面声明的 ds:0 RPC（如 O6uebe）
-      // 首参是 PLT 本身；旧版 MypxBd 是 9 元组。两者都试，取错误码最优的。
-      const payloads = rid === "MypxBd"
-        ? [[tl, dsh, false, null, null, false, null, null, "browser"]]
-        : [[tl], [tl, dsh], [tl, dsh, false, null, null, false, null, null, "browser"]];
+      // 实测：不同 RPC 的 payload 形状不同
+      //   O6uebe  首参必须是 plt（162 字符），用 tl（64 字符）会得错误码 3
+      //   MypxBd  9 元组，首参用 tl
+      let payloads;
+      if (rid === "MypxBd") {
+        payloads = [[tl, dsh, false, null, null, false, null, null, "browser"]];
+      } else {
+        const p0 = pltForRpc || tl;
+        payloads = [
+          [p0],
+          [p0, dsh],
+          [p0, dsh, false, null, null, false, null, null, "browser"]
+        ];
+        // 去重（pltForRpc 缺失时 p0 === tl，前两个形状仍有区别）
+        payloads = payloads.filter((p, i, a) => i === 0 || JSON.stringify(p) !== JSON.stringify(a[i - 1]));
+      }
       let best = null;
       for (const p of payloads) {
         const res = await callRpc(rid, p, "%2Fdevicephoneverification%2Finitiate");
@@ -230,8 +270,9 @@ async function handleDowngrade(qrUrl, tlFromPage) {
         break;
       }
       const meaning = ERR_MEANING[best.errStatus] || "未知错误";
-      initErrors.push(`${rid}=${best.errStatus}(${meaning})`);
-      console.warn(`[RPC] init ${rid} 返回错误码 ${best.errStatus}: ${meaning}`);
+      const extra = rid !== "MypxBd" && !pltForRpc ? "；未取得 plt（需从 begin URL 提取）" : "";
+      initErrors.push(`${rid}=${best.errStatus}(${meaning}${extra})`);
+      console.warn(`[RPC] init ${rid} 返回错误码 ${best.errStatus}: ${meaning}${extra}`);
     } catch (e) {
       initErrors.push(`${rid}=EXC(${e.message})`);
       console.warn(`[RPC] init ${rid} 异常: ${e.message}`);
@@ -239,9 +280,11 @@ async function handleDowngrade(qrUrl, tlFromPage) {
   }
 
   // 第 4 跳：consent 取 UUID。三种参数组合，任一命中即可
+  // plt 优先用真正的 plt（begin URL 里的），缺失时退回 tl
+  const pltConsent = pltForRpc || tl;
   const consentVariants = [
     `flow=browser&plt&dsh=${encodeURIComponent(dsh)}&hl=en&tl=${encodeURIComponent(tl)}`,
-    `flow=browser&plt=${encodeURIComponent(tl)}&dsh=${encodeURIComponent(dsh)}&hl=en&tl=${encodeURIComponent(tl)}`,
+    `flow=browser&plt=${encodeURIComponent(pltConsent)}&dsh=${encodeURIComponent(dsh)}&hl=en&tl=${encodeURIComponent(tl)}`,
     `flow=browser&dsh=${encodeURIComponent(dsh)}&hl=en&tl=${encodeURIComponent(tl)}`
   ];
 
