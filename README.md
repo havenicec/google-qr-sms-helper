@@ -2,7 +2,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Manifest-V3-1a73e8?style=flat-square&logo=googlechrome&logoColor=white" alt="Manifest V3" />
-  <img src="https://img.shields.io/badge/Version-1.1.0-34a853?style=flat-square" alt="Version 1.1.0" />
+  <img src="https://img.shields.io/badge/Version-1.2.0-34a853?style=flat-square" alt="Version 1.2.0" />
   <img src="https://img.shields.io/badge/License-MIT-fbbc04?style=flat-square" alt="MIT License" />
   <img src="https://img.shields.io/badge/Platform-Chrome%20%7C%20Edge%20%7C%20Brave-ea4335?style=flat-square" alt="Platform" />
 </p>
@@ -17,7 +17,7 @@
 ## 📦 一、安装教程 (Installation)
 
 ### 方式 1：直接下载 Release 压缩包（推荐新手）
-1. 前往本仓库的 **[Releases 页面](https://github.com/havenicec/google-qr-sms-helper/releases/latest)**，下载最新的 `google-qr-sms-helper-v1.1.0.zip` 并解压到本地文件夹。
+1. 前往本仓库的 **[Releases 页面](https://github.com/havenicec/google-qr-sms-helper/releases/latest)**，下载最新的 `google-qr-sms-helper-v1.2.0.zip` 并解压到本地文件夹。
 2. 打开 Chrome / Edge / Brave 浏览器，在地址栏输入 `chrome://extensions/` 并回车。
 3. 打开页面右上角的 **「开发者模式 (Developer mode)」** 开关。
 4. 点击左上角的 **「加载已解压的扩展程序 (Load unpacked)」**，选中刚才解压出来的文件夹即可完成安装。
@@ -52,6 +52,9 @@ git clone https://github.com/havenicec/google-qr-sms-helper.git
    - 自动在后台向 Google 发送 `MypxBd` 与 `YDtwf ([null, uuid, dsh, 7, null, tl, false])` 数据包，拿到 `[3, null, 4]`（非 Android 设备回退短信验证状态）；
    - 自动将当前标签页的请求头与环境伪装为 **`iPad Mini`**（无需手动按 F12 切换设备），并重定向到 `uplevelingstep/selection?...&idv_xdevice=1`。
 
+> [!TIP]
+> **v1.2.0 提速建议**：二维码页的 `dsh` / `TL` 是短时令牌，**页面加载完成后 3 秒内点击**成功率最高。拖太久令牌会过期，表现为 RPC 返回错误码 `3`。
+
 ---
 
 ### 第 3 步：选择「短信 (Text message)」并输入手机号接码
@@ -75,6 +78,41 @@ git clone https://github.com/havenicec/google-qr-sms-helper.git
 
 ### Q3: 点击「一键降级」提示“未能在当前页面识别到二维码”怎么办？
 - 请确认使用的是 **Chrome / Edge 88+** 浏览器（支持原生 `BarcodeDetector` 接口），并等待页面上的黑色二维码图案完全显示后再点击按钮。
+
+### Q4: 提示 `TypeError: Failed to fetch` 是什么原因？（v1.2.0 已修复）
+- **原因**：v1.1.0 的 `host_permissions` 只声明了 `g.co`、`accounts.google.com`、`console.cloud.google.com`。一旦短链重定向到未声明的域（如 `www.google.com`、`support.google.com`），MV3 会直接拦截并抛出 `Failed to fetch`，而原版会把这个底层错误原样显示出来。
+- **修复**：v1.2.0 补齐了重定向链上的所有域，并且给每一次请求都加了「跳数标注」与一次自动重试。现在报错会明确写出断在哪一跳，例如：
+  ```
+  [consent#1] 请求失败 TypeError: Failed to fetch (accounts.google.com)
+  ```
+
+### Q5: 提示 `consent 未返回 UUID（实际 200）` 怎么办？（v1.2.0 已优化诊断）
+- **先看错误详情里的 `ds:0` 值**。consent 页面返回 200 但内容是错误页，形如：
+  ```js
+  AF_initDataCallback({key: 'ds:0', data:[3], errorHasStatus: true,});
+  ```
+  `data:[3]` + `errorHasStatus:true` 表示服务端直接拒绝，页面里自然不会有 UUID。
+- **错误码 `3` 的含义**：`MypxBd` / `YDtwf` 这类 RPC 调用被服务端拒绝。常见原因按可能性排序：
+  1. **`dsh` / `TL` 令牌已过期** → 刷新二维码页，**3 秒内**重点按钮。
+  2. **二维码短链已被使用**（扫过一次或刷新过页面后旧码即作废）→ 重新生成二维码。
+  3. **Google 更换了 RPC 接口** → v1.2.0 会从页面动态读取 `AF_dataServiceRequests` 里声明的 RPC ID，并自动补上 `f.sid` / `bl` 参数；如果页面声明的 ID 也返回 `3`，说明是服务端准入策略变化，需要等插件跟进。
+- **兜底方案**：错误面板上会出现 **「手动拼接并跳转（跳过 RPC）」** 按钮。它不依赖任何 RPC，直接按 `continue` → 清洗 → 追加 `&idv_xdevice=1` 跳到选择页。若服务端此前已注入过降级状态，这一步会直接进短信框；否则会被弹回二维码页。
+
+### Q6: 手动拼接的 URL 规则是什么？
+以二维码页地址栏为例：
+
+```
+https://accounts.google.com/v3/signin/challenge/iap/qrcode?TL=<外层TL>&authuser&cid=1
+  &continue=https%3A%2F%2Faccounts.google.com%2Fuplevelingstep%2Fselection%3FTL%3D<内层TL>%26authuser%26continue%3D...&flowName=GlifWebSignIn
+```
+
+拼接分 4 步：
+1. **取 `continue` 的值**（用内层 `selection` 那个 TL，不是外层的）；
+2. **URL 解码**，把 `%3A` `%2F` `%26` 还原成 `:` `/` `&`；
+3. **`&authuser`（空值）→ `&authuser=0`**；
+4. **末尾追加 `&idv_xdevice=1`** ← 这一步才是触发短信选择的关键。
+
+> 注意：只拼 `selection?TL=xxx` 而不带完整 `continue` 链，会直接返回 **400 请求无效**。
 
 ---
 
@@ -116,6 +154,31 @@ google-qr-sms-helper/
 ├── LICENSE                     # MIT 开源协议
 └── README.md                   # 项目说明与图文教程
 ```
+
+---
+
+## 🧭 五、更新日志 (Changelog)
+
+### v1.2.0
+**修复**
+- **`TypeError: Failed to fetch`**：补齐 `host_permissions`（新增 `www.google.com` / `google.com` / `support.google.com` / `myaccount.google.com`）。v1.1.0 在短链重定向到未声明域时会被 MV3 直接拦截。
+- **TL 提取失败**：新增从**页面 URL 的 `TL=` 参数**读取（最可靠来源），并保留 `AF_dataServiceRequests` / 旧版 `ds:0` / `ADG-` / `WIZ_global_data.TL` 共 5 级回退。
+- **RPC ID 硬编码**：改为从页面 `AF_dataServiceRequests.ds:0.id` **动态读取**，Google 换 ID 时无需改代码。
+- **batchexecute 缺少必需参数**：补上 `f.sid`（`FdrFJe`）与 `bl`（`cfb2h`）。
+
+**增强**
+- 每次网络请求带**跳数标注**（`短链 g.co/verify` / `begin/initiate` / `consent#1` / `batchexecute:XXX`），失败时直接指出断点。
+- 网络层失败**自动重试 1 次**（间隔 700ms），应对代理抖动。
+- **解析服务端错误码**（`[3]` 等），不再把 RPC 失败误报成「TL 已失效」。
+- `consent` 尝试 **3 种参数组合**，并记录每种的 `ds:0` 与 `errorHasStatus`。
+- 短链失效时给出明确结论（「二维码已过期或已被使用」），而非继续盲跑。
+- 面板新增 **「复制错误详情」** 与 **「手动拼接并跳转（跳过 RPC）」** 按钮。
+
+**已知限制**
+- 若 Google 侧调整了 `devicephoneverification` 的准入策略，导致 `MypxBd` / `YDtwf` / 页面声明的 RPC **全部返回错误码 `3`**，则自动降级无法完成。此时可尝试「手动拼接并跳转」，或在**二维码页加载后 3 秒内**重试（令牌未过期时成功率最高）。
+
+### v1.1.0
+- 首个公开版本：DNR 全路径 iPad Mini 伪装 + `MypxBd` / `YDtwf` 注入 `[3,null,4]`。
 
 ---
 
